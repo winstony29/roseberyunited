@@ -1,0 +1,5 @@
+[2026-08-22 09:31:59 +0800] [33466] [INFO] Starting gunicorn 26.1.0
+[2026-08-22 09:31:59 +0800] [33466] [INFO] Listening at: http://0.0.0.0:8080 (33466)
+[2026-08-22 09:31:59 +0800] [33466] [INFO] Using worker: gthread
+[2026-08-22 09:31:59 +0800] [33468] [INFO] Booting worker with pid: 33468
+[2026-08-22 09:32:00 +0800] [33466] [INFO] Control socket listening at /Users/winstonyang/.gunicorn/gunicorn.ctl

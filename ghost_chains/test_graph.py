@@ -45,19 +45,30 @@ def test_all_scores_in_range():
             assert 0.0 <= s <= 1.0
 
 
-# ---- temporal: strict 24h boundary -----------------------------------------
-def test_window_boundary_strict():
-    # M->A at 12:00; A->M arriving exactly 24h later must NOT see it (expired).
+# ---- temporal: inclusive 24h boundary ("within the most recent 24 hours") --
+def test_window_boundary_inclusive():
+    # M->A at 12:00; A->M arriving exactly 24h later still sees it (age <= 24h).
     g = GhostGraph()
     g.process(tx(1, "M", "A", created="2026-06-08T12:00:00Z"))
     s = g.process(tx(2, "A", "M", created="2026-06-09T12:00:00Z"))
-    assert s == 0.05  # graph was emptied: isolated, not a return
+    assert s >= 0.70  # return tier: boundary edge is still active
 
-    # 1 second inside the window: the cycle is visible.
+    # 1 second past 24h: expired.
     g = GhostGraph()
     g.process(tx(1, "M", "A", created="2026-06-08T12:00:00Z"))
-    s = g.process(tx(2, "A", "M", created="2026-06-09T11:59:59Z"))
-    assert s >= 0.70  # return tier
+    s = g.process(tx(2, "A", "M", created="2026-06-09T12:00:01Z"))
+    assert s == 0.05  # graph was emptied: isolated, not a return
+
+
+def test_fresh_cycle_outranks_stale_cycle():
+    # Same structure; cycle evidence minutes old vs ~20h old.
+    fresh = GhostGraph()
+    fresh.process(tx(1, "M", "A", created="2026-06-09T11:00:00Z"))
+    s_fresh = fresh.process(tx(2, "A", "M", created="2026-06-09T11:05:00Z"))
+    stale = GhostGraph()
+    stale.process(tx(1, "M", "A", created="2026-06-08T15:00:00Z"))
+    s_stale = stale.process(tx(2, "A", "M", created="2026-06-09T11:05:00Z"))
+    assert s_fresh > s_stale >= 0.70  # both cycles, fresh ranks higher
 
 
 def test_expired_never_influences_scoring():
@@ -96,8 +107,21 @@ def test_self_loop_and_repeat():
     assert g.process(tx(1, "M", "M", 0)) == 0.10
     g2 = GhostGraph()
     g2.process(tx(1, "M", "A", 0))
-    r1 = g2.process(tx(2, "M", "A", 1))   # repeat: bump, not no-op
-    assert 0.15 < r1 < 0.45
+    r1 = g2.process(tx(2, "M", "A", 1))   # repeat: tiny bump, not no-op
+    assert 0.15 < r1 < 0.42  # stays below the convergence band
+
+
+def test_fan_out_bushier_than_chain():
+    # M fans out to A,B,C then adds D: bushier tree than a straight chain.
+    fan = GhostGraph()
+    for i, dest in enumerate("ABC"):
+        fan.process(tx(i, "M", dest, i))
+    s_fan = fan.process(tx(9, "M", "D", 4))
+    chain = GhostGraph()
+    for i, (a, b) in enumerate([("M", "A"), ("A", "B"), ("B", "C")]):
+        chain.process(tx(i, a, b, i))
+    s_chain = chain.process(tx(9, "C", "D", 4))
+    assert s_fan > s_chain == 0.15
 
 
 # ---- HTTP layer -------------------------------------------------------------

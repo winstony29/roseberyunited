@@ -1,6 +1,10 @@
-# Ghost Chains — Phase 1 Design Spec
+# Ghost Chains — Phase 1 Design Spec (v2)
 
-Date: 2026-08-22. Status: approved for implementation.
+Date: 2026-08-22. Status: v2 after first evaluation returned
+STRUCTURAL_DEVIATION: High, TEMPORAL_DEVIATION: High.
+v2 changes: inclusive window boundary; continuous scoring within bands
+(loop count + loop size + evidence freshness for cycles; leaves-of-root
+bushiness for trees); repeats demoted below structural growth.
 Stack: Python 3 + Flask, in-memory state, no graph libraries.
 Everything lives in `./ghost_chains/`.
 
@@ -59,6 +63,8 @@ Reinitializes ALL state (graph, indexes, idempotency map, event clock).
 Required tx fields: `txId` (string), `fromUserId`, `toUserId`, `amount`
 (number), `createdAt` (ISO 8601). Optional: `ipAddress`, `deviceId`.
 Process strictly in request order; response preserves input ordering.
+Leniency: `amount` is stored but not validated (unused by Phase 1 scoring);
+only missing/invalid `txId`/`fromUserId`/`toUserId`/`createdAt` zero a tx.
 
 Unknown fields on any transaction: ignored. Missing optional fields
 (`ipAddress`, `deviceId`): fine. Missing **required** field (`txId`,
@@ -84,8 +90,10 @@ Timestamps: parse ISO 8601 (`Z` and offset forms) to epoch seconds.
 
 - `clock = max(clock, tx.createdAt)` on each arrival. Never wall-clock —
   the evaluator replays synthetic timestamps.
-- **Active window:** a transaction is active iff `createdAt > clock − 24h`
-  (STRICT: exactly-24h-old is expired).
+- **Active window:** a transaction is active iff `createdAt ≥ clock − 24h`
+  (INCLUSIVE: "within the most recent 24 hours" = age ≤ 24h; evict only
+  strictly older). Flipped from strict in v2 — the inclusive reading is the
+  natural one and boundary scenarios drive TEMPORAL_DEVIATION.
 - Before scoring each transaction: advance clock, then evict every expired
   entry — decrement edge-copy counts, delete edges at zero, delete empty
   adjacency entries, remove from `by_ip`/`by_dev`/`records`/`seen`.
@@ -117,22 +125,26 @@ depth cap `D = 6` hops, visited-node cap `N = 2000`, path-count cap `P = 8`
 `anc_u = ancestors(u) ∪ {u}` (every node that reaches `u`). Cycle test is
 then just `v ∈ anc_u`.
 
+The model asks two questions of every edge: **is the graph becoming
+cyclical**, and if not, **what shape of tree is it growing** — with
+continuous signal inside each band (v2: flat tiers caused
+STRUCTURAL_DEVIATION).
+
 Classification, first match wins:
 
 | # | Tier | Test | Score |
 |---|---|---|---|
 | 0 | Self-loop | `u == v` | `0.10` fixed (degenerate cycle; minimal but defined) |
-| 1 | **Return / cycle** | `v ∈ anc_u` (v already reaches u — edge closes ≥1 cycle) | `0.70 + 0.25·(1 − 2^−(c−1))` where `c` = distinct simple cycles through **v** after insertion = (# distinct simple paths `v⇝u`, DFS-bounded) + (# existing distinct simple cycles through `v`). Ex4: c=1 → 0.70. Ex5: c=2 → 0.825. |
-| 2 | Repeat edge | `edges[u][v]` already non-empty | `0.20 + 0.05·(1 − 2^−(k−1))`, `k` = prior copies. A repeat mildly increases recurring-flow capacity; it is not a no-op and not full convergence. |
-| 3 | **Convergence** | `anc_v_before ∩ anc_u ≠ ∅` where `anc_v_before` = ancestors of v via existing edges (a common source now reaches v by ≥2 routes) | `0.45 + 0.10·(1 − 2^−(m−1))`, `m` = number of common-ancestor nodes in the intersection. Ex3: m=1 → 0.45. |
-| 4 | Fan-in | v has ≥1 existing in-edge from a source ≠ u (unrelated sources converging on v — “fans into the same destination”) | `0.15 + 0.10·(1 − 2^−s)`, `s` = distinct existing in-neighbors of v. Caps at 0.25. |
-| 5 | Extension | u or v already exists in the graph | `0.15`. Ex2. |
-| 6 | Isolated | both u and v are new nodes | `0.05`. Ex1. |
+| 1 | **Return / cycle** | `v ∈ anc_u` (v already reaches u — edge closes ≥1 cycle) | `0.70 + 0.28·max(0, 1 − 2^−(c−0.652))` where `c` = **weighted cycle mass** = Σ over distinct simple paths `v⇝u` (new loops) and cycles `v⇝v` (existing loops through the destination) of `path_weight`. `path_weight = (0.3 + 0.7·min-edge-freshness) · min(1, 4/(1+length))` — loop **count**, loop **size** (≤3 edges full weight, longer discounted) and evidence **freshness** (remaining window life; floor 0.3 keeps stale cycles in-band). Fresh single loop ≈ 0.76, fresh double ≈ 0.87, stale single ≈ 0.70. |
+| 2 | Repeat edge | `edges[u][v]` already non-empty | extension score `+ 0.02·min(k,3)`, `k` = prior copies, capped 0.31. Recurring same-pair payments are ordinary business flow — barely above extension, never above convergence. |
+| 3 | **Convergence** | `anc_v_before ∩ anc_u ≠ ∅` (a common source now reaches v by ≥2 routes) | `0.42 + 0.16·(1 − 2^−(m−1))`, `m` = common-ancestor count. Ex3: m=1 → 0.42. Also catches shortcut edges (u already reached v indirectly → “shortened paths”). |
+| 4 | Extension / fan-out / fan-in (tree growth) | u or v already exists | `0.15 + 0.10·(1 − 2^−x)`, `x = 0.4·(leaves−1) + 0.3·fan_in` where `leaves` = max no-outflow nodes hanging off any no-inflow root of u (bushiness, as if u→v inserted) and `fan_in` = v's other in-neighbors. Straight chains stay flat at 0.15 (plausible commercial payments regardless of length); bushy fan-out and fan-in rise toward 0.25. |
+| 5 | Isolated | both u and v are new nodes | `0.05`. Ex1. |
 
-Bands: isolated .05 < extension .15 < {fan-in, repeat} .20–.25 <
-convergence .45–.55 < return .70–.95. Fan-in and repeat deliberately share a
-band (similar suspicion, different phenomena; no mandated ordering between
-them). The mandated orderings never cross a band boundary. All in [0,1].
+Bands: isolated .05 < tree growth .15–.25 (repeat ≤ .31) <
+convergence .42–.58 < return .70–.98. The mandated orderings never cross a
+band boundary; within-band signal is continuous. All scores in [0,1].
+Ladder produced: Ex1 .05 < Ex2 .15 < Ex3 .42 < Ex4 .76 < Ex5 .87.
 
 After scoring: insert the edge (unless outside window), update all indexes,
 record in `seen`.
