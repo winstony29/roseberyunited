@@ -49,7 +49,7 @@ def test_bands_by_construction():
     conv = last([tx("M", "A", 0), tx("M", "H", 1), tx("A", "S", 2),
                  tx("H", "S", 3)])
     ret = last([tx("M", "A", 0), tx("A", "M", 1)])
-    assert iso == 0.05
+    assert iso == 0.0  # doc's example response scores isolated txs 0.0
     assert 0.15 <= ext <= 0.25
     assert 0.42 <= conv <= 0.58
     assert 0.70 <= ret <= 0.98
@@ -234,10 +234,33 @@ def test_memory_bounded_by_window():
     g = GhostGraph()
     for i in range(2400):                     # one tx/min for 40h, unique pairs
         g.process(tx(f"u{i}", f"w{i}", i))
-    active_max = 24 * 60 + 2
+    active_max = 24 * 60 + 5                  # + GC-clock lag of 2 arrivals
     assert len(g.heap) <= active_max
-    assert len(g.seen) <= active_max
     assert len(g.edges) <= active_max
+    assert len(g.seen) == 2400                # permanent: idempotency forever
+
+
+def test_future_outlier_does_not_poison_state():
+    control = _random_stream(60, seed=21)
+    want = run([dict(t) for t in control])
+    g = GhostGraph()
+    got = []
+    for i, t in enumerate(control):
+        if i == 30:  # robustness probe: tx dated 5 days in the future
+            s = g.process(tx("GHOST", "FUTURE", 5 * 24 * 60, txid="outlier"))
+            assert s == 0.0  # nothing active in ITS lookback -> isolated
+        got.append(g.process(dict(t)))
+    assert got == want  # history survives; later scores are untouched
+
+
+def test_duplicate_after_window_returns_original_score():
+    g = GhostGraph()
+    g.process(tx("M", "A", 0, txid="d1"))
+    a = tx("A", "M", 5, txid="d2")
+    s0 = g.process(dict(a))
+    assert s0 >= 0.70
+    g.process(tx("X", "Y", 30 * 60, txid="later"))   # 30h on; originals expired
+    assert g.process(dict(a)) == s0                   # unconditional, forever
 
 
 # ====================== streaming consistency ===============================

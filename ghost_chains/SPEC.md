@@ -88,12 +88,20 @@ Timestamps: parse ISO 8601 (`Z` and offset forms) to epoch seconds.
 
 ### Event clock and eviction
 
-- `clock = max(clock, tx.createdAt)` on each arrival. Never wall-clock —
-  the evaluator replays synthetic timestamps.
-- **Active window:** a transaction is active iff `createdAt ≥ clock − 24h`
-  (INCLUSIVE: "within the most recent 24 hours" = age ≤ 24h; evict only
-  strictly older). Flipped from strict in v2 — the inclusive reading is the
-  natural one and boundary scenarios drive TEMPORAL_DEVIATION.
+- **Per-transaction lookback (v4):** each transaction is scored against ITS
+  OWN active view: an edge is active iff `edge.createdAt ≥ tx.createdAt − 24h`
+  (INCLUSIVE: age ≤ 24h). Activity is filtered inside every graph search;
+  never wall-clock — the evaluator replays synthetic timestamps.
+- **Physical eviction is GC**, driven by a robust clock: `min(last 3 arrival
+  timestamps) − 24h`. A single future-dated outlier therefore cannot advance
+  the clock and destroy history — it merely scores 0.0 against its own
+  (empty) lookback. On monotonic streams this is behaviorally identical to
+  a max-clock design.
+- **Idempotency is unconditional and permanent** (v4): `seen` survives the
+  window; a duplicate txId ALWAYS returns the original score, even >24h
+  later. Memory note: unbounded dict of floats; cap if streams run weeks.
+- Isolated transactions score **0.0** (v4) — matching the challenge doc's
+  own example response.
 - Before scoring each transaction: advance clock, then evict every expired
   entry — decrement edge-copy counts, delete edges at zero, delete empty
   adjacency entries, remove from `by_ip`/`by_dev`/`records`/`seen`.
@@ -106,8 +114,8 @@ Timestamps: parse ISO 8601 (`Z` and offset forms) to epoch seconds.
 ### Idempotency
 
 - Same `txId` seen again (identical OR conflicting payload): return the
-  original score, mutate nothing. Guaranteed within the active window;
-  `seen` entries are evicted with the window to keep memory bounded.
+  original score, mutate nothing. Unconditional — guaranteed forever, not
+  just within the window (the spec's idempotency clause has no time bound).
 
 ### Reset
 

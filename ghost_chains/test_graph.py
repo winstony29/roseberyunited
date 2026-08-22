@@ -57,7 +57,7 @@ def test_window_boundary_inclusive():
     g = GhostGraph()
     g.process(tx(1, "M", "A", created="2026-06-08T12:00:00Z"))
     s = g.process(tx(2, "A", "M", created="2026-06-09T12:00:01Z"))
-    assert s == 0.05  # graph was emptied: isolated, not a return
+    assert s == 0.0  # active view is empty: isolated, not a return
 
 
 def test_fresh_cycle_outranks_stale_cycle():
