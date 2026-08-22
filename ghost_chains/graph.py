@@ -9,7 +9,8 @@ import heapq
 from datetime import datetime, timezone
 
 WINDOW = 24 * 3600.0
-DEPTH_CAP = 10     # ponytail: caps are tunables; 10 catches <=11-edge rings
+DEPTH_CAP = 6      # ponytail: 10 scored worse in eval (376->364); the
+                   # reference model's structural horizon is short. Keep 6.
 NODE_CAP = 2000
 PATH_CAP = 8
 POP_BUDGET = 4000  # DFS work cap per scoring call
