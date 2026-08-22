@@ -9,7 +9,7 @@ import heapq
 from datetime import datetime, timezone
 
 WINDOW = 24 * 3600.0
-DEPTH_CAP = 6      # ponytail: caps are tunables, not physics
+DEPTH_CAP = 10     # ponytail: caps are tunables; 10 catches <=11-edge rings
 NODE_CAP = 2000
 PATH_CAP = 8
 POP_BUDGET = 4000  # DFS work cap per scoring call
@@ -44,12 +44,12 @@ class GhostGraph:
     def process(self, tx):
         """Score one transaction and update state. Never raises."""
         tx_id = tx.get("txId")
-        if tx_id in self.seen:
+        if isinstance(tx_id, str) and tx_id in self.seen:
             return self.seen[tx_id]  # duplicate: original score, no mutation
         u, v = tx.get("fromUserId"), tx.get("toUserId")
         if (not isinstance(tx_id, str) or not isinstance(u, str)
                 or not isinstance(v, str)):
-            return 0.0
+            return 0.0  # unhashable/absent txId lands here, never raises
         try:
             ts = parse_ts(tx.get("createdAt"))
         except (ValueError, TypeError):
@@ -168,7 +168,8 @@ class GhostGraph:
         """Max leaves (no-outflow nodes) hanging off any root (no-inflow
         ancestor) of u, as if u->v were already inserted. Tree bushiness."""
         anc = self._reach(u, self.redges)
-        roots = [a for a in anc if not self.redges.get(a)] or [u]
+        # sorted: set iteration order varies across processes (hash seed)
+        roots = sorted(a for a in anc if not self.redges.get(a)) or [u]
         best = 0
         for root in roots[:3]:  # ponytail: 3 roots is plenty
             desc = self._reach(root, self.edges)

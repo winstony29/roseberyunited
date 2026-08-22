@@ -18,7 +18,7 @@ def health():
 @app.post("/ghost-chains/reset")
 def reset():
     global G
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True, force=True) or {}
     with LOCK:
         G = GhostGraph()
     return jsonify(clearTransactions=bool(body.get("clearTransactions", True)))
@@ -26,7 +26,7 @@ def reset():
 
 @app.post("/ghost-chains/transactions")
 def transactions():
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True, force=True) or {}
     txs = body.get("transactions")
     if not isinstance(txs, list):
         txs = []
